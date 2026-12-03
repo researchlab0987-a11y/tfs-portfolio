@@ -156,7 +156,12 @@ const normalizeConfig = (remote) => deepMerge(clone(seed.config), remote || {});
  * owner's own fields and changes are kept), and the id is recorded so a field
  * the owner later deletes does not come back.
  */
-const SCHEMA_MIGRATIONS = [{ id: 'collaborator-bio', collection: 'collaborators', fields: ['photo', 'bio', 'interests', 'email'] }];
+const SCHEMA_MIGRATIONS = [
+  { id: 'collaborator-bio', collection: 'collaborators', fields: ['photo', 'bio', 'interests', 'email'] },
+  { id: 'cv-2026-11', collection: 'grants', fields: ['amount'] },
+  { id: 'cv-2026-11-pubtype', collection: 'publications', options: { field: 'type', add: ['Monograph'] } },
+  { id: 'cv-2026-11-svctype', collection: 'service', options: { field: 'type', add: ['National committee', 'Reviewer'] } },
+];
 
 function migrateCollections(collections, done) {
   const out = clone(collections);
@@ -164,8 +169,15 @@ function migrateCollections(collections, done) {
     const target = out[m.collection];
     const source = seed.schema.collections?.[m.collection];
     if (done.includes(m.id) || !target || !source) return;
+    if (m.options) {
+      // Add choices to a select field (idempotent; the owner's own choices are kept).
+      target.fields = (target.fields || []).map((f) =>
+        f.key === m.options.field ? { ...f, options: [...(f.options || []), ...m.options.add.filter((o) => !(f.options || []).includes(o))] } : f
+      );
+      return;
+    }
     const have = new Set((target.fields || []).map((f) => f.key));
-    const add = source.fields.filter((f) => m.fields.includes(f.key) && !have.has(f.key));
+    const add = source.fields.filter((f) => (m.fields || []).includes(f.key) && !have.has(f.key));
     // Keep a trailing link field last, as in the seed.
     const fields = [...(target.fields || [])];
     const linkAt = fields.findIndex((f) => f.role === 'link');
@@ -610,6 +622,49 @@ export async function eraseEverything() {
   }
   clearCache();
   setState({ ...seedData(), bin: { pages: {}, items: {} }, status: { ...state.status, empty: { config: true, schema: true, pages: true, items: true } } });
+}
+
+/** Stable JSON for comparing entries (key order and housekeeping fields ignored). */
+function sameEntry(a, b) {
+  const pick = (x) => {
+    const { id, order, createdAt, updatedAt, ...rest } = x || {};
+    return JSON.stringify(Object.keys(rest).sort().map((k) => [k, rest[k]]));
+  };
+  return pick(a) === pick(b);
+}
+
+/**
+ * Bring list entries up to date with the content bundled in this version of
+ * the site (e.g. after a CV update), without touching anyone's edits:
+ *   - entries missing online are added;
+ *   - entries never edited in the dashboard (no `updatedAt`) are replaced by
+ *     the bundled version, keeping their manual order;
+ *   - edited entries and entries in the Bin are left alone and reported.
+ * Tabs, sections and design are not changed.
+ */
+export async function syncFromSeed() {
+  const bundled = seedData().items;
+  const writes = [];
+  const report = { added: 0, updated: 0, unchanged: 0, skipped: [] };
+  Object.values(bundled).forEach((it) => {
+    if (state.bin.items[it.id]) return report.skipped.push({ id: it.id, why: 'in the Bin' });
+    const cur = state.items[it.id];
+    if (!cur) {
+      writes.push(it);
+      report.added += 1;
+    } else if (sameEntry(cur, it)) {
+      report.unchanged += 1;
+    } else if (cur.updatedAt) {
+      report.skipped.push({ id: it.id, why: 'edited in the dashboard', title: cur.title || cur.name || cur.role || cur.degree || cur.caption || it.id });
+    } else {
+      writes.push({ ...it, order: cur.order ?? it.order, createdAt: cur.createdAt });
+      report.updated += 1;
+    }
+  });
+  if (writes.length) await saveItems(writes.map((w) => stripUndefined(w)));
+  // Persist schema upgrades (new fields and choices) that came with this version.
+  await saveSchema(state.schema);
+  return report;
 }
 
 export function exportData() {

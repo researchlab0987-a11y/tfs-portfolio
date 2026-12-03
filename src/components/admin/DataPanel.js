@@ -4,7 +4,7 @@
  * content to Firestore, switch between live and local mode.
  */
 import { statusLabel } from '@/components/layout/AdminBar';
-import { clearCache, exportData, FIREBASE_CONFIGURED, isForcedLocal, replaceAll, seedSnapshot, setForcedLocal, useStatus } from '@/lib/store';
+import { clearCache, exportData, FIREBASE_CONFIGURED, isForcedLocal, replaceAll, seedSnapshot, setForcedLocal, syncFromSeed, useStatus } from '@/lib/store';
 import { Database, Download, Loader2, RotateCcw, Upload } from 'lucide-react';
 import { safeLocalStorage } from '@/lib/utils';
 import { useEffect, useRef, useState } from 'react';
@@ -32,6 +32,7 @@ export default function DataPanel() {
   const { isSuper, can } = useAdmin();
   const fileRef = useRef(null);
   const [busy, setBusy] = useState('');
+  const [syncReport, setSyncReport] = useState(null);
   const [pending, setPending] = useState(null);
   const s = statusLabel(status);
 
@@ -153,6 +154,47 @@ export default function DataPanel() {
           </button>
           <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => importFile(e.target.files?.[0])} />
         </Row>}
+        {isSuper && (
+          <Row
+            title="Update from the latest built-in content"
+            text="Adds new list entries and updates entries nobody has edited here, from the content bundled with this version of the site (for example after a CV update). Entries you edited, the Bin, tabs, sections and design are not touched."
+          >
+            <button
+              type="button"
+              className="ui-btn ui-btn-accent"
+              disabled={!!busy}
+              onClick={() =>
+                window.confirm('Add and update list entries from the built-in content? Your own edits are kept.') &&
+                run('sync', async () => {
+                  const r = await syncFromSeed();
+                  setSyncReport(r);
+                  toast.success(`${r.added} added, ${r.updated} updated${r.skipped.length ? `, ${r.skipped.length} kept as you edited them` : ''}`);
+                })
+              }
+            >
+              {busy === 'sync' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Update entries
+            </button>
+          </Row>
+        )}
+        {syncReport && (
+              <div className="-mt-2 mb-3 w-full rounded-lg bg-slate-50 p-3 text-[12.5px] text-slate-600">
+                <p>
+                  <b>{syncReport.added}</b> added · <b>{syncReport.updated}</b> updated · <b>{syncReport.unchanged}</b> already up to date
+                </p>
+                {syncReport.skipped.length > 0 && (
+                  <>
+                    <p className="mt-1.5 font-semibold text-slate-700">Not changed (check these yourself):</p>
+                    <ul className="mt-0.5 list-disc pl-5">
+                      {syncReport.skipped.map((x) => (
+                        <li key={x.id}>
+                          {x.title || x.id} <span className="text-slate-400">({x.why})</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )}
         {isSuper && <Row title="Reset to the starting content" text="Restores the content bundled with the site. Download a backup first.">
           <button type="button" className="ui-btn ui-btn-danger" disabled={!!busy} onClick={async () => (await confirmDanger({ title: 'Reset to the starting content?', message: 'All your edits to tabs, sections, lists and design are replaced by the original content.', note: 'Download a backup first if you might want your edits back.', phrase: 'RESET', confirmLabel: 'Continue' })) && (await requirePassword({ title: 'Confirm with your password', message: 'Resetting permanently replaces all your content.', confirmLabel: 'Reset everything' })) && run('reset', () => replaceAll(seedSnapshot()), 'Starting content restored')}>
             <RotateCcw size={14} /> Reset
